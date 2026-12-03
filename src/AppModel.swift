@@ -79,6 +79,8 @@ final class AppModel: ObservableObject {
     private var userStopped = false
     private var keyboardTimer: Timer?
     private var keyboardShown = false
+    /// 虚拟屏的屏幕范围。只有焦点在这块屏上才唤起 iPad 键盘。
+    private var keyboardBounds: CGRect?
 
     init() {
         let defaults = UserDefaults.standard
@@ -276,8 +278,9 @@ final class AppModel: ObservableObject {
         reconnecting = false
     }
 
-    private func startKeyboardWatcher(engine: StreamEngine) {
+    private func startKeyboardWatcher(engine: StreamEngine, bounds: CGRect) {
         stopKeyboardWatcher()
+        keyboardBounds = bounds
         let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refreshKeyboardState(engine: engine) }
         }
@@ -289,11 +292,12 @@ final class AppModel: ObservableObject {
         keyboardTimer?.invalidate()
         keyboardTimer = nil
         keyboardShown = false
+        keyboardBounds = nil
     }
 
     private func refreshKeyboardState(engine: StreamEngine) {
         guard self.engine === engine else { return }
-        let wantsKeyboard = KeyboardFocus.isTextInputFocused()
+        let wantsKeyboard = KeyboardFocus.isTextInputFocused(in: keyboardBounds)
         guard wantsKeyboard != keyboardShown else { return }
         keyboardShown = wantsKeyboard
         engine.setKeyboardVisible(wantsKeyboard)
@@ -465,7 +469,7 @@ final class AppModel: ObservableObject {
                                audio: audioEnabled,
                                fps: Int(refreshRate), bitrate: bitrateMbps * 1_000_000)
         phase = .streaming
-        startKeyboardWatcher(engine: engine)
+        startKeyboardWatcher(engine: engine, bounds: bounds)
         append("画面已推送到 iPad，可直接用 iPad 触摸操作")
     }
 

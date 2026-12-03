@@ -34,7 +34,7 @@
 - **断线自愈**：iPad 上可以随时点「断开」停止接收，点「重连」重新广播；Mac 端检测到断开后会自动重试 60 秒，iPad 一恢复就自动接上，不用再点一次「开始扩展」。
 - **iPad 端控声**：右下角「声音 开/关」直接切换 iPad 是否播放 Mac 的声音，开启时把 iPad 音量拉到最大（只动 iPad，不碰 Mac 音量）。
 - **两种手势模式**：「鼠标」模式指哪点哪；「滑动」模式单指拖动 = 匀速滚动、单指轻点 = 左键、双指轻点 = 右键，看网页/列表不再需要精准拖拽。
-- **输入法联动**：Mac 上点进输入框，iPad 会自动弹出自己的键盘，中文、emoji 直接打到 Mac 里，退格回车都跟着走。
+- **输入法联动**：焦点落在 iPad 扩展屏上的输入框时，iPad 会自动弹出自己的键盘，中文、emoji 直接打到 Mac 里，退格回车都跟着走。焦点在 Mac 自己的屏幕上时，iPad 键盘保持收起。
 - **可调参数**：4 档分辨率、30/60Hz 刷新率、8/12/20 Mbps 码率，运行中可实时切换。
 - **命令行版本**：附带同引擎的 CLI，方便脚本化或排障。
 
@@ -185,7 +185,7 @@ cd mac
 # Mac 应用（生成 build/iPad 扩展屏.app）
 ./src/build-app.sh
 
-# DMG 安装包（生成 dist/iPad-Extended-Display-1.0.11.dmg）
+# DMG 安装包（生成 dist/iPad-Extended-Display-1.0.12.dmg）
 ./package.sh
 
 # iPad 端 IPA（生成 ios/iPadDisplay.ipa）
@@ -199,7 +199,7 @@ cd mac
 打 tag 时 GitHub Actions 会在 `macos-15` 镜像上自动构建 DMG 和 IPA，并挂到对应 Release：
 
 ```bash
-git tag v1.0.11 && git push origin v1.0.11
+git tag v1.0.12 && git push origin v1.0.12
 ```
 
 工作流定义在 [.github/workflows/release.yml](.github/workflows/release.yml)。
@@ -297,6 +297,11 @@ Mac 端按「自然滚动」实现（手指向下 = 内容向下）。如果你�
 - 未在 Intel Mac 上实测。
 
 ## 更新日志
+
+### 1.0.12
+
+- iPad 键盘只在焦点位于 iPad 扩展屏上的输入框时弹出。焦点在 MacBook 主屏或外接屏的输入框时，iPad 键盘保持收起。
+- 输入框拿不到位置时，按它所在窗口的位置判断；两种位置都拿不到时维持原来的行为。
 
 ### 1.0.11
 
