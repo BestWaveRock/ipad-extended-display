@@ -363,6 +363,12 @@ final class StreamEngine: NSObject {
             postMouse(.rightMouseDown, at: point, button: .right)
             postMouse(.rightMouseUp, at: point, button: .right)
             return
+        case 5:
+            postDoubleClick(at: point, append: false)
+            return
+        case 6:
+            postDoubleClick(at: point, append: true)
+            return
         case 0:
             postMouse(.leftMouseDown, at: point, button: .left)
         case 1:
@@ -372,9 +378,22 @@ final class StreamEngine: NSObject {
         }
     }
 
-    private func postMouse(_ type: CGEventType, at point: CGPoint, button: CGMouseButton) {
+    /// 双击要让系统看到 clickState 1 再 2。append 表示第一下已经点过，只补第二下。
+    private func postDoubleClick(at point: CGPoint, append: Bool) {
+        if !append {
+            postMouse(.leftMouseDown, at: point, button: .left, clickState: 1)
+            postMouse(.leftMouseUp, at: point, button: .left, clickState: 1)
+            usleep(30_000)
+        }
+        postMouse(.leftMouseDown, at: point, button: .left, clickState: 2)
+        postMouse(.leftMouseUp, at: point, button: .left, clickState: 2)
+    }
+
+    private func postMouse(_ type: CGEventType, at point: CGPoint, button: CGMouseButton,
+                           clickState: Int64 = 1) {
         guard let event = CGEvent(mouseEventSource: nil, mouseType: type,
                                  mouseCursorPosition: point, mouseButton: button) else { return }
+        event.setIntegerValueField(.mouseEventClickState, value: clickState)
         event.post(tap: .cghidEventTap)
     }
 

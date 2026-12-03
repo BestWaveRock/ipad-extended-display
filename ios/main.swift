@@ -34,7 +34,6 @@ final class DisplayViewController: UIViewController {
     private let statusContainer = UIView()
     private let touchView = TouchView()
     private let controlBar = UIStackView()
-    private let modeButton = UIButton(type: .system)
     private let audioButton = UIButton(type: .system)
     private let linkButton = UIButton(type: .system)
     private let keyboardCatcher = KeyboardCatcher()
@@ -50,7 +49,6 @@ final class DisplayViewController: UIViewController {
     private var controlsVisible = true
     private var suppressGesture = false
     private var fadeWork: DispatchWorkItem?
-    private var scrollMode = UserDefaults.standard.bool(forKey: "ipadScrollMode")
     private let audioStateLock = NSLock()
     private var audioMuted = UserDefaults.standard.bool(forKey: "ipadAudioMuted")
 
@@ -91,36 +89,39 @@ final class DisplayViewController: UIViewController {
         view.addSubview(statusContainer)
 
         touchView.translatesAutoresizingMaskIntoConstraints = false
-        touchView.isScrollMode = scrollMode
-        touchView.onTouch = { [weak self] phase, point in
+        touchView.onTouchBegan = { [weak self] _ in
             guard let self else { return }
-            if phase == 0 {
-                if !self.controlsVisible {
-                    self.suppressGesture = true
-                    self.showControls()
-                    return
-                }
+            if !self.controlsVisible {
+                self.suppressGesture = true
+                self.touchView.cancelPendingGesture()
+                self.showControls()
+            } else {
                 self.suppressGesture = false
             }
-            guard !self.suppressGesture else { return }
+        }
+        touchView.onTouch = { [weak self] phase, point in
+            guard let self, !self.suppressGesture else { return }
             self.sendTouch(phase: phase, point: point)
         }
-        touchView.onMove = { [weak self] point in
-            self?.sendTouch(phase: 3, point: point)
-        }
         touchView.onClick = { [weak self] point in
-            self?.sendTouch(phase: 0, point: point)
-            self?.sendTouch(phase: 2, point: point)
+            guard let self, !self.suppressGesture else { return }
+            self.sendTouch(phase: 0, point: point)
+            self.sendTouch(phase: 2, point: point)
+        }
+        touchView.onDoubleClick = { [weak self] point, continues in
+            guard let self, !self.suppressGesture else { return }
+            self.sendTouch(phase: continues ? 6 : 5, point: point)
         }
         touchView.onRightClick = { [weak self] point in
-            self?.sendTouch(phase: 4, point: point)
+            guard let self, !self.suppressGesture else { return }
+            self.sendTouch(phase: 4, point: point)
         }
         touchView.onScroll = { [weak self] dx, dy in
-            self?.sendScroll(dx: dx, dy: dy)
+            guard let self, !self.suppressGesture else { return }
+            self.sendScroll(dx: dx, dy: dy)
         }
         view.addSubview(touchView)
 
-        configureControl(modeButton, action: #selector(toggleMode))
         configureControl(audioButton, action: #selector(toggleAudio))
         configureControl(linkButton, action: #selector(toggleLink))
 
@@ -128,7 +129,6 @@ final class DisplayViewController: UIViewController {
         controlBar.spacing = 10
         controlBar.alignment = .fill
         controlBar.translatesAutoresizingMaskIntoConstraints = false
-        controlBar.addArrangedSubview(modeButton)
         controlBar.addArrangedSubview(audioButton)
         controlBar.addArrangedSubview(linkButton)
         view.addSubview(controlBar)
@@ -144,7 +144,6 @@ final class DisplayViewController: UIViewController {
         volumeView.alpha = 0.01
         volumeView.isUserInteractionEnabled = false
         view.addSubview(volumeView)
-        updateModeButton()
         updateAudioButton()
         updateLinkButton()
 
@@ -248,14 +247,6 @@ final class DisplayViewController: UIViewController {
         showControls()
     }
 
-    @objc private func toggleMode() {
-        scrollMode.toggle()
-        UserDefaults.standard.set(scrollMode, forKey: "ipadScrollMode")
-        touchView.isScrollMode = scrollMode
-        updateModeButton()
-        showControls()
-    }
-
     private func dropConnection() {
         connection?.cancel()
         connection = nil
@@ -281,12 +272,6 @@ final class DisplayViewController: UIViewController {
     private func updateAudioButton() {
         audioButton.setTitle(audioMuted ? "声音 关" : "声音 开", for: .normal)
         audioButton.setTitleColor(audioMuted ? UIColor.white.withAlphaComponent(0.55) : .white, for: .normal)
-    }
-
-    private func updateModeButton() {
-        modeButton.setTitle(scrollMode ? "滑动" : "鼠标", for: .normal)
-        modeButton.setTitleColor(scrollMode ? UIColor(red: 0.45, green: 0.85, blue: 1, alpha: 1) : .white,
-                                 for: .normal)
     }
 
     private func updateLinkButton() {
@@ -682,22 +667,42 @@ final class DisplayViewController: UIViewController {
 }
 
 final class TouchView: UIView {
+    var onTouchBegan: ((CGPoint) -> Void)?
+    /// 左键按下 / 拖动 / 抬起，用于按住拖动。
     var onTouch: ((UInt8, CGPoint) -> Void)?
-    var onMove: ((CGPoint) -> Void)?
     var onClick: ((CGPoint) -> Void)?
+    /// 第二个参数为 true 表示单击已经发出，只补第二下；false 表示两下都要发。
+    var onDoubleClick: ((CGPoint, Bool) -> Void)?
     var onRightClick: ((CGPoint) -> Void)?
     var onScroll: ((CGFloat, CGFloat) -> Void)?
-    var isScrollMode = false
 
     private var fingerCount = 0
+    private var singleStart: CGPoint = .zero
     private var lastPoint: CGPoint?
     private var dragDistance: CGFloat = 0
-    private var scrolled = false
+    private var dragging = false
+    private var lastTapTime: Date?
+    private var lastTapPoint: CGPoint?
+    private var doubleTapArmed = false
+    private var doubleTapMoved = false
+    private var doubleTapContinues = false
+    private var lastClickDelivered = false
+    private var gestureCancelled = false
+    private var longPressFired = false
+    private var clickToken = 0
+    private var longPressToken = 0
     private var twoFingerStart: Date?
     private var twoFingerOrigin: CGPoint = .zero
     private var twoFingerMoved = false
 
     private let scrollStep: CGFloat = 12
+    private let dragThreshold: CGFloat = 10
+    /// 两次点击在这个时间内、这个距离内算双击。
+    private let doubleTapWindow: TimeInterval = 0.35
+    private let doubleTapDistance: CGFloat = 22
+    private let longPressDelay: TimeInterval = 1.5
+    /// 单击先等一下再发，双击时就不会先点出去一下。
+    private let clickDelay: TimeInterval = 0.15
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -709,7 +714,10 @@ final class TouchView: UIView {
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         let all = event?.allTouches ?? touches
+        gestureCancelled = false
         if all.count >= 2 {
+            cancelClick()
+            cancelLongPress()
             fingerCount = all.count
             twoFingerStart = Date()
             twoFingerOrigin = centroid(all)
@@ -719,14 +727,32 @@ final class TouchView: UIView {
         guard let touch = touches.first else { return }
         fingerCount = 1
         let point = touch.location(in: self)
+        singleStart = point
         lastPoint = point
         dragDistance = 0
-        scrolled = false
-        if isScrollMode {
-            onMove?(point)
-        } else {
-            onTouch?(0, point)
+        dragging = false
+        longPressFired = false
+        onTouchBegan?(point)
+        guard !gestureCancelled else { return }
+
+        // tapCount 由系统按双击间隔和落点判断，慢一点的双击也能认出来。
+        let nearLastTap = lastTapTime.map { Date().timeIntervalSince($0) < doubleTapWindow } == true
+            && lastTapPoint.map { hypot(point.x - $0.x, point.y - $0.y) < doubleTapDistance } == true
+        if touch.tapCount >= 2 || nearLastTap {
+            // 双击的第二下：拖动就滚动，原地抬手就是双击。
+            doubleTapArmed = true
+            doubleTapMoved = false
+            doubleTapContinues = lastClickDelivered
+            cancelClick()
+            cancelLongPress()
+            lastTapTime = nil
+            return
         }
+
+        doubleTapArmed = false
+        lastTapTime = Date()
+        lastTapPoint = point
+        startLongPress(at: point)
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -741,6 +767,7 @@ final class TouchView: UIView {
             }
             return
         }
+        guard !gestureCancelled else { return }
         guard fingerCount == 1, let touch = touches.first, let previous = lastPoint else { return }
         let point = touch.location(in: self)
         let dx = point.x - previous.x
@@ -748,16 +775,24 @@ final class TouchView: UIView {
         lastPoint = point
         dragDistance += hypot(dx, dy)
 
-        guard isScrollMode else {
-            onTouch?(1, point)
+        if doubleTapArmed {
+            guard dragDistance > dragThreshold else { return }
+            doubleTapMoved = true
+            let length = hypot(dx, dy)
+            guard length > 0.5 else { return }
+            let scale = scrollStep / length
+            onScroll?(dx * scale, dy * scale)
             return
         }
-        guard dragDistance > 10 else { return }
-        scrolled = true
-        let length = hypot(dx, dy)
-        guard length > 0.5 else { return }
-        let scale = scrollStep / length
-        onScroll?(dx * scale, dy * scale)
+
+        guard !longPressFired, dragDistance > dragThreshold else { return }
+        cancelLongPress()
+        cancelClick()
+        if !dragging {
+            dragging = true
+            onTouch?(0, singleStart)
+        }
+        onTouch?(1, point)
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -785,11 +820,73 @@ final class TouchView: UIView {
         guard fingerCount == 1 else { return }
         fingerCount = 0
         let point = touches.first.map { $0.location(in: self) } ?? lastPoint ?? .zero
-        if isScrollMode {
-            if !cancelled, !scrolled { onClick?(point) }
-        } else {
-            onTouch?(2, point)
+        cancelLongPress()
+        guard !gestureCancelled else { return }
+
+        if doubleTapArmed {
+            let moved = doubleTapMoved || dragDistance > dragThreshold
+            doubleTapArmed = false
+            doubleTapMoved = false
+            let continues = doubleTapContinues
+            doubleTapContinues = false
+            if !cancelled, !moved { onDoubleClick?(point, continues) }
+            return
         }
+
+        if longPressFired {
+            longPressFired = false
+            return
+        }
+
+        if dragging {
+            dragging = false
+            onTouch?(2, point)
+            return
+        }
+
+        if !cancelled { scheduleClick(at: point) }
+    }
+
+    private func scheduleClick(at point: CGPoint) {
+        cancelClick()
+        lastClickDelivered = false
+        let token = clickToken
+        DispatchQueue.main.asyncAfter(deadline: .now() + clickDelay) { [weak self] in
+            guard let self, self.clickToken == token else { return }
+            self.lastClickDelivered = true
+            self.onClick?(point)
+        }
+    }
+
+    private func cancelClick() {
+        clickToken += 1
+    }
+
+    private func startLongPress(at point: CGPoint) {
+        cancelLongPress()
+        let token = longPressToken
+        DispatchQueue.main.asyncAfter(deadline: .now() + longPressDelay) { [weak self] in
+            guard let self,
+                  self.longPressToken == token,
+                  self.fingerCount == 1,
+                  !self.dragging,
+                  !self.doubleTapArmed else { return }
+            self.longPressFired = true
+            self.cancelClick()
+            self.onRightClick?(point)
+        }
+    }
+
+    private func cancelLongPress() {
+        longPressToken += 1
+    }
+
+    /// 这一下触摸只用来唤出按钮时调用，避免抬手后还补一次点击。
+    func cancelPendingGesture() {
+        gestureCancelled = true
+        cancelClick()
+        cancelLongPress()
+        doubleTapArmed = false
     }
 
     private func activeFingers(_ event: UIEvent?, fallback: Set<UITouch>) -> Int {
