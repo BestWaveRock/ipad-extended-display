@@ -93,7 +93,8 @@ Task {
         let tunnelFD = try connectTunnel(arguments)
         let virtualDisplay = try VirtualDisplay(name: "iPad 扩展屏",
                                                 preferred: preset,
-                                                refreshRate: arguments.refresh)
+                                                refreshRate: arguments.refresh,
+                                                arrangement: arguments.arrangement)
         retainedDisplay = virtualDisplay
         if let note = virtualDisplay.initialProtectionNote { log(note) }
         if let note = try virtualDisplay.apply(preset, refreshRate: arguments.refresh) { log(note) }

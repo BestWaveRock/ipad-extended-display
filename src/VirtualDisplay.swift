@@ -112,6 +112,7 @@ private typealias FnInitObject = @convention(c) (AnyObject, Selector, AnyObject)
 private typealias FnInitMode = @convention(c) (AnyObject, Selector, UInt32, UInt32, Double) -> AnyObject?
 private typealias FnApply = @convention(c) (AnyObject, Selector, AnyObject) -> Bool
 private typealias FnDisplayID = @convention(c) (AnyObject, Selector) -> UInt32
+private typealias FnSetUInt = @convention(c) (AnyObject, Selector, UInt32) -> Void
 
 private struct PhysicalDisplaySnapshot {
     let id: CGDirectDisplayID
@@ -148,17 +149,23 @@ private func onlineDisplayIDs() -> [CGDirectDisplayID] {
 }
 
 final class VirtualDisplay {
-    static let pixelWidth = 2048
-    static let pixelHeight = 1536
+    // 不超过 2048×1536。再大时系统会把主屏硬件镜像到虚拟屏上，并且拒绝解开。
+    static let maxPixelsWide = 2048
+    static let maxPixelsHigh = 1536
+    private static let vendorID: UInt32 = 0x1A2B
+    private static let productID: UInt32 = 0x3C4D
 
     let displayID: CGDirectDisplayID
     let originalMainID: CGDirectDisplayID
     private(set) var initialProtectionNote: String?
     private let display: AnyObject
+    private var arrangement: ScreenArrangement
 
-    init(name: String, preferred: DisplayPreset, refreshRate: Double) throws {
+    init(name: String, preferred: DisplayPreset, refreshRate: Double, arrangement: ScreenArrangement) throws {
+        self.arrangement = arrangement
         let before = PhysicalDisplaySnapshot.capture(excluding: nil)
         let originalMainID = before.first(where: \.isMain)?.id ?? CGMainDisplayID()
+        self.originalMainID = originalMainID
 
         guard let symbol = dlsym(dlopen(nil, RTLD_NOW), "objc_msgSend"),
               let descriptorClass = NSClassFromString("CGVirtualDisplayDescriptor") as? NSObject.Type,
@@ -168,46 +175,60 @@ final class VirtualDisplay {
             throw VirtualDisplayError.privateAPIUnavailable
         }
 
-        let descriptor = descriptorClass.init()
-        descriptor.setValue(name, forKey: "name")
-        descriptor.setValue(UInt32(VirtualDisplay.pixelWidth), forKey: "maxPixelsWide")
-        descriptor.setValue(UInt32(VirtualDisplay.pixelHeight), forKey: "maxPixelsHigh")
-        descriptor.setValue(NSSize(width: 197, height: 148), forKey: "sizeInMillimeters")
-        descriptor.setValue(UInt32(0x1A2B), forKey: "vendorID")
-        descriptor.setValue(UInt32(0x3C4D), forKey: "productID")
-        descriptor.setValue(UInt32(1), forKey: "serialNum")
-        descriptor.setValue(DispatchQueue.main, forKey: "queue")
-
         let alloc = unsafeBitCast(symbol, to: FnAlloc.self)
         let initWithDescriptor = unsafeBitCast(symbol, to: FnInitObject.self)
-        guard let allocated = alloc(displayClass, NSSelectorFromString("alloc")),
-              let created = initWithDescriptor(allocated,
-                                               NSSelectorFromString("initWithDescriptor:"),
-                                               descriptor) else {
-            throw VirtualDisplayError.createFailed
+        var created: AnyObject?
+        for serial in Self.candidateSerials() {
+            let descriptor = descriptorClass.init()
+            descriptor.setValue(name, forKey: "name")
+            descriptor.setValue(UInt32(Self.maxPixelsWide), forKey: "maxPixelsWide")
+            descriptor.setValue(UInt32(Self.maxPixelsHigh), forKey: "maxPixelsHigh")
+            descriptor.setValue(NSSize(width: 197, height: 148), forKey: "sizeInMillimeters")
+            descriptor.setValue(Self.vendorID, forKey: "vendorID")
+            descriptor.setValue(Self.productID, forKey: "productID")
+            descriptor.setValue(serial, forKey: "serialNum")
+            descriptor.setValue(DispatchQueue.main, forKey: "queue")
+            descriptor.setValue(NSValue(point: NSPoint(x: 0.680, y: 0.320)), forKey: "redPrimary")
+            descriptor.setValue(NSValue(point: NSPoint(x: 0.265, y: 0.690)), forKey: "greenPrimary")
+            descriptor.setValue(NSValue(point: NSPoint(x: 0.150, y: 0.060)), forKey: "bluePrimary")
+            descriptor.setValue(NSValue(point: NSPoint(x: 0.3127, y: 0.3290)), forKey: "whitePoint")
+            guard let allocated = alloc(displayClass, NSSelectorFromString("alloc")),
+                  let object = initWithDescriptor(allocated,
+                                                  NSSelectorFromString("initWithDescriptor:"),
+                                                  descriptor) else { continue }
+            created = object
+            break
         }
+        guard let created else { throw VirtualDisplayError.createFailed }
         display = created
 
         let initMode = unsafeBitCast(symbol, to: FnInitMode.self)
-        var modes: [AnyObject] = []
-        for preset in Self.orderedPresets(preferred) {
-            for refresh in Self.orderedRates(refreshRate) {
-                guard let modeAllocated = alloc(modeClass, NSSelectorFromString("alloc")),
-                      let mode = initMode(modeAllocated,
-                                          NSSelectorFromString("initWithWidth:height:refreshRate:"),
-                                          UInt32(preset.pixelWidth),
-                                          UInt32(preset.pixelHeight),
-                                          refresh) else { continue }
-                modes.append(mode)
-            }
-        }
         let settings = settingsClass.init()
+        let modes = Self.modeList(preferred: preferred, refreshRate: refreshRate) { width, height, refresh in
+            guard let modeAllocated = alloc(modeClass, NSSelectorFromString("alloc")) else { return nil }
+            return initMode(modeAllocated,
+                            NSSelectorFromString("initWithWidth:height:refreshRate:"),
+                            UInt32(width), UInt32(height), refresh)
+        }
         settings.setValue(modes, forKey: "modes")
+        settings.setValue(UInt32(Self.useHiDPI(preferred) ? 1 : 0), forKey: "hiDPI")
         let applySettings = unsafeBitCast(symbol, to: FnApply.self)
         _ = applySettings(created, NSSelectorFromString("applySettings:"), settings)
         let readID = unsafeBitCast(symbol, to: FnDisplayID.self)
-        displayID = readID(created, NSSelectorFromString("displayID"))
-        self.originalMainID = originalMainID
+        var resolved = readID(created, NSSelectorFromString("displayID"))
+        if resolved == 0 {
+            let known = Set(before.map(\.id))
+            for _ in 0..<10 {
+                Thread.sleep(forTimeInterval: 0.1)
+                resolved = readID(created, NSSelectorFromString("displayID"))
+                if resolved != 0 { break }
+                if let appeared = onlineDisplayIDs().first(where: { !known.contains($0) && CGDisplayIsBuiltin($0) == 0 }) {
+                    resolved = appeared
+                    break
+                }
+            }
+        }
+        displayID = resolved
         guard displayID != 0,
               displayID != originalMainID,
               !before.contains(where: { $0.id == displayID }),
@@ -215,14 +236,50 @@ final class VirtualDisplay {
             throw VirtualDisplayError.createFailed
         }
 
-        // 创建虚拟屏时 WindowServer 可能顺手改掉主屏模式，或把虚拟屏镜像进主屏。
-        // 这里只把物理屏改回创建前的样子，不给虚拟屏指定模式。
-        Thread.sleep(forTimeInterval: 0.8)
-        var restored = separateAndRestore(before)
-        Thread.sleep(forTimeInterval: 0.35)
-        restored = separateAndRestore(before) || restored
-        if restored {
+        // 系统会把新虚拟屏镜像到主屏上，只解除镜像不会生效。
+        // 必须在同一笔配置里解开镜像、把虚拟屏挪开，并钉住主屏原来的模式和位置。
+        Thread.sleep(forTimeInterval: 0.2)
+        var separated = extend(beside: arrangement, snapshot: before, preset: preferred)
+        if !separated {
+            Thread.sleep(forTimeInterval: 0.3)
+            separated = extend(beside: arrangement, snapshot: before, preset: preferred)
+        }
+        if !separated {
+            _ = pinPhysicalDisplays(before)
+            separated = CGDisplayMirrorsDisplay(displayID) == 0 && CGDisplayIsInMirrorSet(displayID) == 0
+        }
+        if mainModeMatches(before) {
             initialProtectionNote = protectionText(for: before)
+        }
+        if !separated {
+            throw VirtualDisplayError.createFailed
+        }
+    }
+
+    deinit {
+        detachWithoutSleep()
+    }
+
+    private static func candidateSerials() -> [UInt32] {
+        var serials: [UInt32] = []
+        // 厂商、产品和序列号会被系统记住。序列号 1 的记录是“主屏镜像虚拟屏”，
+        // 用过的序列号还会把分辨率钉死。每次启动优先换新序列号，模式表才能按当前预设生效。
+        var pool: [UInt32] = []
+        let pid = UInt32(truncatingIfNeeded: getpid())
+        if pid >= 2 { pool.append(pid) }
+        pool.append(contentsOf: [8, 4, 5, 6, 3])
+        for serial in pool where serial != 1 && !serials.contains(serial) && !Self.identityTaken(serial) {
+            serials.append(serial)
+        }
+        if serials.isEmpty { serials = [UInt32(8)] }
+        return serials
+    }
+
+    private static func identityTaken(_ serial: UInt32) -> Bool {
+        onlineDisplayIDs().contains {
+            CGDisplayVendorNumber($0) == vendorID
+                && CGDisplayModelNumber($0) == productID
+                && CGDisplaySerialNumber($0) == serial
         }
     }
 
@@ -231,29 +288,55 @@ final class VirtualDisplay {
         try guardVirtualDisplay()
         let preDetach = PhysicalDisplaySnapshot.capture(excluding: displayID)
         var restored = separateAndRestore(preDetach)
-        let target = try mode(for: preset, refreshRate: refreshRate)
-        let snapshot = PhysicalDisplaySnapshot.capture(excluding: displayID)
-        if isCurrent(target) {
+        if modeMatches(preset, refreshRate: refreshRate) {
             return restored ? protectionText(for: preDetach) : nil
         }
-
-        for attempt in 0..<3 {
-            let result = transaction { config in
-                CGConfigureDisplayWithDisplayMode(config, self.displayID, target, nil)
-            }
-            restored = self.restoreIfDrifted(snapshot, virtualMode: target) || restored
-            if result == .success || self.isCurrent(target) {
-                guard self.isCurrent(target) else { continue }
-                return restored ? self.protectionText(for: snapshot) : nil
-            }
-            Thread.sleep(forTimeInterval: 0.5 + Double(attempt) * 0.5)
+        let snapshot = PhysicalDisplaySnapshot.capture(excluding: displayID)
+        guard let previous = CGDisplayCopyDisplayMode(displayID) else {
+            throw VirtualDisplayError.modeUnavailable(preset.title)
         }
+        // 先换模式表。显示配置事务会把虚拟屏打回系统记住的旧模式，所以确认换好之前不要挪位置。
+        if pushModes(preferred: preset, refreshRate: refreshRate),
+           waitUntilMode(preset, refreshRate: refreshRate) {
+            restored = extend(beside: arrangement, snapshot: snapshot, preset: preset) || restored
+            if modeMatches(preset, refreshRate: refreshRate) {
+                return restored ? protectionText(for: snapshot) : nil
+            }
+        }
+        if let target = try? mode(for: preset, refreshRate: refreshRate) {
+            for attempt in 0..<3 {
+                let result = transaction { config in
+                    CGConfigureDisplayWithDisplayMode(config, self.displayID, target, nil)
+                }
+                restored = self.restoreIfDrifted(snapshot, virtualMode: target) || restored
+                if modeMatches(preset, refreshRate: refreshRate) {
+                    restored = extend(beside: arrangement, snapshot: snapshot, preset: preset) || restored
+                    return restored ? self.protectionText(for: snapshot) : nil
+                }
+                if result != .success {
+                    Thread.sleep(forTimeInterval: 0.4 + Double(attempt) * 0.3)
+                }
+            }
+        }
+        _ = pushSize(width: previous.width,
+                     height: previous.height,
+                     hiDPI: previous.pixelWidth > previous.width,
+                     refreshRate: previous.refreshRate > 1 ? previous.refreshRate : refreshRate)
         _ = restoreIfDrifted(snapshot, virtualMode: nil)
         throw VirtualDisplayError.modeUnavailable(preset.title)
     }
 
+    private func waitUntilMode(_ preset: DisplayPreset, refreshRate: Double) -> Bool {
+        for _ in 0..<8 {
+            if modeMatches(preset, refreshRate: refreshRate) { return true }
+            Thread.sleep(forTimeInterval: 0.12)
+        }
+        return modeMatches(preset, refreshRate: refreshRate)
+    }
+
     func place(_ arrangement: ScreenArrangement) throws {
         try guardVirtualDisplay()
+        self.arrangement = arrangement
         let preDetach = PhysicalDisplaySnapshot.capture(excluding: displayID)
         _ = separateAndRestore(preDetach)
         let snapshot = PhysicalDisplaySnapshot.capture(excluding: displayID)
@@ -296,13 +379,77 @@ final class VirtualDisplay {
         }
     }
 
-    private static func orderedPresets(_ preferred: DisplayPreset) -> [DisplayPreset] {
-        var presets = DisplayPreset.all
-        if let index = presets.firstIndex(where: { $0.id == preferred.id }) {
-            presets.remove(at: index)
-            presets.insert(preferred, at: 0)
+    @discardableResult
+    private func pushModes(preferred: DisplayPreset, refreshRate: Double) -> Bool {
+        guard let symbol = dlsym(dlopen(nil, RTLD_NOW), "objc_msgSend"),
+              let settingsClass = NSClassFromString("CGVirtualDisplaySettings") as? NSObject.Type,
+              let modeClass = NSClassFromString("CGVirtualDisplayMode") else { return false }
+        let alloc = unsafeBitCast(symbol, to: FnAlloc.self)
+        let initMode = unsafeBitCast(symbol, to: FnInitMode.self)
+        let settings = settingsClass.init()
+        let modes = Self.modeList(preferred: preferred, refreshRate: refreshRate) { width, height, refresh in
+            guard let modeAllocated = alloc(modeClass, NSSelectorFromString("alloc")) else { return nil }
+            return initMode(modeAllocated,
+                            NSSelectorFromString("initWithWidth:height:refreshRate:"),
+                            UInt32(width), UInt32(height), refresh)
         }
-        return presets
+        settings.setValue(modes, forKey: "modes")
+        let hidpi = Self.useHiDPI(preferred)
+        settings.setValue(UInt32(hidpi ? 1 : 0), forKey: "hiDPI")
+        if (display as? NSObject)?.responds(to: NSSelectorFromString("setHiDPI:")) == true {
+            let setHiDPI = unsafeBitCast(symbol, to: FnSetUInt.self)
+            setHiDPI(display, NSSelectorFromString("setHiDPI:"), UInt32(hidpi ? 1 : 0))
+        }
+        let applySettings = unsafeBitCast(symbol, to: FnApply.self)
+        return applySettings(display, NSSelectorFromString("applySettings:"), settings)
+    }
+
+    @discardableResult
+    private func pushSize(width: Int, height: Int, hiDPI: Bool, refreshRate: Double) -> Bool {
+        guard width > 0, height > 0,
+              let symbol = dlsym(dlopen(nil, RTLD_NOW), "objc_msgSend"),
+              let settingsClass = NSClassFromString("CGVirtualDisplaySettings") as? NSObject.Type,
+              let modeClass = NSClassFromString("CGVirtualDisplayMode") else { return false }
+        let alloc = unsafeBitCast(symbol, to: FnAlloc.self)
+        let initMode = unsafeBitCast(symbol, to: FnInitMode.self)
+        guard let modeAllocated = alloc(modeClass, NSSelectorFromString("alloc")),
+              let mode = initMode(modeAllocated,
+                                  NSSelectorFromString("initWithWidth:height:refreshRate:"),
+                                  UInt32(width), UInt32(height), refreshRate) else { return false }
+        let settings = settingsClass.init()
+        settings.setValue([mode], forKey: "modes")
+        settings.setValue(UInt32(hiDPI ? 1 : 0), forKey: "hiDPI")
+        let applySettings = unsafeBitCast(symbol, to: FnApply.self)
+        return applySettings(display, NSSelectorFromString("applySettings:"), settings)
+    }
+
+    /// HiDPI 下宽高是点大小，系统还会提供 2× 帧缓冲。2× 超过 2048×1536 时主屏会被硬件镜像锁住。
+    private static func useHiDPI(_ preset: DisplayPreset) -> Bool {
+        preset.pixelWidth == preset.pointWidth * 2
+            && preset.pixelHeight == preset.pointHeight * 2
+            && preset.pixelWidth <= maxPixelsWide
+            && preset.pixelHeight <= maxPixelsHigh
+    }
+
+    private static func modeList(preferred: DisplayPreset,
+                                 refreshRate: Double,
+                                 make: (Int, Int, Double) -> AnyObject?) -> [AnyObject] {
+        let hidpi = useHiDPI(preferred)
+        guard preferred.pixelWidth <= maxPixelsWide, preferred.pixelHeight <= maxPixelsHigh else { return [] }
+        let width = hidpi ? preferred.pointWidth : preferred.pixelWidth
+        let height = hidpi ? preferred.pointHeight : preferred.pixelHeight
+        // 只登记当前这一档。把更大的点尺寸留在列表里时，系统会继续用旧模式，切换不生效。
+        return orderedRates(refreshRate).compactMap { make(width, height, $0) }
+    }
+
+    private func modeMatches(_ preset: DisplayPreset, refreshRate: Double) -> Bool {
+        guard let current = CGDisplayCopyDisplayMode(displayID) else { return false }
+        let pointMatch = current.width == preset.pointWidth && current.height == preset.pointHeight
+        let pixelMatch = current.pixelWidth == preset.pixelWidth && current.pixelHeight == preset.pixelHeight
+        let retinaMatch = current.pixelWidth == preset.pointWidth * 2 && current.pixelHeight == preset.pointHeight * 2
+        guard pointMatch && (pixelMatch || retinaMatch) else { return false }
+        if current.refreshRate <= 0 { return true }
+        return abs(current.refreshRate - refreshRate) < 1.5
     }
 
     private static func orderedRates(_ refreshRate: Double) -> [Double] {
@@ -349,15 +496,96 @@ final class VirtualDisplay {
 
     private func move(to origin: CGPoint, pinning snapshot: [PhysicalDisplaySnapshot]) -> CGError {
         transaction { config in
+            self.removeVirtualFromMirrorSet(config)
             CGConfigureDisplayOrigin(config, self.displayID,
                                      Int32(origin.x.rounded()),
                                      Int32(origin.y.rounded()))
             for item in snapshot where item.id != self.displayID {
+                CGConfigureDisplayWithDisplayMode(config, item.id, item.mode, nil)
                 CGConfigureDisplayOrigin(config, item.id,
                                          Int32(item.origin.x.rounded()),
                                          Int32(item.origin.y.rounded()))
             }
         }
+    }
+
+    /// 解开硬件镜像，并把虚拟屏放到主屏旁边。解开的那一笔不能淡出，也不能同时垂直居中。
+    private func extend(beside arrangement: ScreenArrangement,
+                        snapshot: [PhysicalDisplaySnapshot],
+                        preset: DisplayPreset) -> Bool {
+        guard let anchor = anchorDisplay(in: snapshot) else { return false }
+        let size = CGSize(width: preset.pointWidth, height: preset.pointHeight)
+        let origin = arrangement.origin(virtualSize: size,
+                                        main: CGRect(origin: anchor.origin, size: anchor.size))
+        // 虚拟屏刚创建时是主屏的硬件镜像主屏。这一笔里如果同时做淡出或垂直居中，
+        // CGCompleteDisplayConfiguration 会返回 1006，整笔配置被丢弃，镜像继续占着主屏。
+        // 先贴着主屏原边缘解开，成功后再单独挪到用户选的排列位置。
+        let parked = CGPoint(x: anchor.origin.x + anchor.size.width, y: anchor.origin.y)
+        let broke = complete(fade: false) { config in
+            self.removeVirtualFromMirrorSet(config)
+            CGConfigureDisplayOrigin(config, self.displayID,
+                                     Int32(parked.x.rounded()),
+                                     Int32(parked.y.rounded()))
+            self.pin(snapshot, config: config)
+        }
+        guard broke == .success,
+              CGDisplayMirrorsDisplay(displayID) == 0,
+              CGDisplayIsInMirrorSet(displayID) == 0 else {
+            return false
+        }
+        if abs(origin.x - parked.x) > 1 || abs(origin.y - parked.y) > 1 {
+            _ = complete(fade: false) { config in
+                CGConfigureDisplayOrigin(config, self.displayID,
+                                         Int32(origin.x.rounded()),
+                                         Int32(origin.y.rounded()))
+                self.pin(snapshot, config: config)
+            }
+            if CGDisplayMirrorsDisplay(displayID) != 0 || CGDisplayIsInMirrorSet(displayID) != 0 {
+                _ = complete(fade: false) { config in
+                    self.removeVirtualFromMirrorSet(config)
+                    CGConfigureDisplayOrigin(config, self.displayID,
+                                             Int32(parked.x.rounded()),
+                                             Int32(parked.y.rounded()))
+                    self.pin(snapshot, config: config)
+                }
+            }
+        }
+        return CGDisplayMirrorsDisplay(displayID) == 0 && CGDisplayIsInMirrorSet(displayID) == 0
+    }
+
+    private func pin(_ snapshot: [PhysicalDisplaySnapshot], config: CGDisplayConfigRef?) {
+        for item in snapshot where item.id != displayID {
+            CGConfigureDisplayWithDisplayMode(config, item.id, item.mode, nil)
+            CGConfigureDisplayOrigin(config, item.id,
+                                     Int32(item.origin.x.rounded()),
+                                     Int32(item.origin.y.rounded()))
+        }
+    }
+
+    private func pinPhysicalDisplays(_ snapshot: [PhysicalDisplaySnapshot]) -> CGError {
+        transaction { config in
+            for item in snapshot where item.id != self.displayID {
+                CGConfigureDisplayWithDisplayMode(config, item.id, item.mode, nil)
+                CGConfigureDisplayOrigin(config, item.id,
+                                         Int32(item.origin.x.rounded()),
+                                         Int32(item.origin.y.rounded()))
+            }
+        }
+    }
+
+    private func mainModeMatches(_ snapshot: [PhysicalDisplaySnapshot]) -> Bool {
+        guard let anchor = anchorDisplay(in: snapshot),
+              let current = CGDisplayCopyDisplayMode(anchor.id) else { return false }
+        return sameMode(current, anchor.mode)
+    }
+
+    private func detachWithoutSleep() {
+        guard displayID != 0, isCoupledWithPhysicalDisplay() else { return }
+        var config: CGDisplayConfigRef?
+        guard CGBeginDisplayConfiguration(&config) == .success else { return }
+        CGConfigureDisplayFadeEffect(config, 0, 0, 0, 0, 0)
+        removeVirtualFromMirrorSet(config)
+        _ = CGCompleteDisplayConfiguration(config, .forSession)
     }
 
     private func isNear(_ origin: CGPoint, tolerance: CGFloat) -> Bool {
@@ -374,6 +602,20 @@ final class VirtualDisplay {
             return .failure
         }
         CGConfigureDisplayFadeEffect(config, 0, 0, 0, 0, 0)
+        body(config)
+        let result = CGCompleteDisplayConfiguration(config, .forSession)
+        Thread.sleep(forTimeInterval: 0.3)
+        return result
+    }
+
+    private func complete(fade: Bool, _ body: (CGDisplayConfigRef?) -> Void) -> CGError {
+        var config: CGDisplayConfigRef?
+        guard CGBeginDisplayConfiguration(&config) == .success else {
+            return .failure
+        }
+        if fade {
+            CGConfigureDisplayFadeEffect(config, 0, 0, 0, 0, 0)
+        }
         body(config)
         let result = CGCompleteDisplayConfiguration(config, .forSession)
         Thread.sleep(forTimeInterval: 0.3)
@@ -455,13 +697,10 @@ final class VirtualDisplay {
             if let modes = CGDisplayCopyAllDisplayModes(displayID, options) as? [CGDisplayMode] {
                 if let exact = modes.first(where: {
                     $0.width == preset.pointWidth && $0.height == preset.pointHeight
-                        && $0.pixelWidth == preset.pixelWidth && $0.pixelHeight == preset.pixelHeight
+                        && ($0.pixelWidth == preset.pixelWidth || $0.pixelWidth == preset.pointWidth * 2)
+                        && ($0.pixelHeight == preset.pixelHeight || $0.pixelHeight == preset.pointHeight * 2)
                         && abs($0.refreshRate - refreshRate) < 1.5
                 }) { return exact }
-                if let pixelMatch = modes.first(where: {
-                    $0.pixelWidth == preset.pixelWidth && $0.pixelHeight == preset.pixelHeight
-                        && abs($0.refreshRate - refreshRate) < 1.5
-                }) { return pixelMatch }
             }
             Thread.sleep(forTimeInterval: 0.25)
         }

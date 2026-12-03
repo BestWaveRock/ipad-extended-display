@@ -438,7 +438,8 @@ final class AppModel: ObservableObject {
             do {
                 created = try VirtualDisplay(name: "iPad 扩展屏",
                                              preferred: preset,
-                                             refreshRate: refreshRate)
+                                             refreshRate: refreshRate,
+                                             arrangement: arrangement)
                 break
             } catch {
                 if attempt == 2 { throw error }

@@ -187,7 +187,7 @@ cd mac
 # Mac 应用（生成 build/iPad 扩展屏.app）
 ./src/build-app.sh
 
-# DMG 安装包（生成 dist/iPad-Extended-Display-1.0.9.dmg）
+# DMG 安装包（生成 dist/iPad-Extended-Display-1.0.10.dmg）
 ./package.sh
 
 # iPad 端 IPA（生成 ios/iPadDisplay.ipa）
@@ -201,7 +201,7 @@ cd mac
 打 tag 时 GitHub Actions 会在 `macos-15` 镜像上自动构建 DMG 和 IPA，并挂到对应 Release：
 
 ```bash
-git tag v1.0.9 && git push origin v1.0.9
+git tag v1.0.10 && git push origin v1.0.10
 ```
 
 工作流定义在 [.github/workflows/release.yml](.github/workflows/release.yml)。
@@ -299,6 +299,12 @@ Mac 端按「自然滚动」实现（手指向下 = 内容向下）。如果你�
 - 未在 Intel Mac 上实测。
 
 ## 更新日志
+
+### 1.0.10
+
+- 修复点「开始扩展」提示「虚拟屏幕创建失败，请重试」。macOS 会把新建的虚拟屏做成主屏幕的硬件镜像，只解除镜像不会生效，这块屏还占着原来的设备号，下一次创建直接失败。
+- 现在在同一笔配置里解开镜像、把虚拟屏放到主屏旁边，并钉住本机原来的分辨率。虚拟屏像素上限保持 2048×1536，避免主屏幕被带成虚拟屏的分辨率。
+- 每次启动使用新的显示器序列号，系统不会再套用旧的镜像记录。从 1:1 分辨率切回 Retina 时，系统偶尔会拒绝，退出应用再点一次「开始扩展」即可。
 
 ### 1.0.9
 
