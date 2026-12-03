@@ -37,7 +37,7 @@ struct ContentView: View {
                     .padding(.top, 4)
             }
         }
-        .frame(minWidth: 560, idealWidth: 560, minHeight: 820)
+        .frame(minWidth: 560, idealWidth: 560, minHeight: 760)
         .preferredColorScheme(.dark)
         .onAppear {
             model.refreshDevices()
@@ -191,7 +191,7 @@ struct ContentView: View {
     }
 
     private var screenCard: some View {
-        Card(title: "虚拟屏幕", subtitle: "只改 iPad，不动本机主屏") {
+        Card(title: "虚拟屏幕", subtitle: "iPad Air 原生 2048×1536 · 4:3") {
             VStack(alignment: .leading, spacing: 12) {
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)],
                           spacing: 8) {
@@ -199,7 +199,6 @@ struct ContentView: View {
                         presetTile(preset)
                     }
                 }
-                arrangementSection
                 HStack(spacing: 10) {
                     Text("刷新率")
                         .font(.system(size: 11.5))
@@ -227,58 +226,6 @@ struct ContentView: View {
                 }
             }
         }
-    }
-
-    private var arrangementSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("屏幕排列")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.white.opacity(0.55))
-                Spacer()
-                Button {
-                    model.openDisplaySettings()
-                } label: {
-                    Label("系统设置中排列", systemImage: "display.2")
-                        .font(.system(size: 11, weight: .medium))
-                }
-                .buttonStyle(SoftButtonStyle())
-            }
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
-                ForEach(ScreenArrangement.allCases) { arrangement in
-                    arrangementTile(arrangement)
-                }
-            }
-            Text("分辨率和刷新率只作用于 iPad 虚拟屏。四个方向会立刻重排；微调位置请到系统设置 → 显示器里拖动这两块屏幕。")
-                .font(.system(size: 10))
-                .foregroundStyle(.white.opacity(0.4))
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private func arrangementTile(_ arrangement: ScreenArrangement) -> some View {
-        let selected = model.arrangement == arrangement
-        return Button {
-            model.applyArrangement(arrangement)
-        } label: {
-            VStack(spacing: 5) {
-                ArrangementGlyph(arrangement: arrangement, active: selected)
-                    .frame(height: 32)
-                Text(arrangement.title)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.white.opacity(selected ? 0.95 : 0.65))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 7)
-            .padding(.horizontal, 4)
-            .background(RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(selected ? accent.opacity(0.14) : .white.opacity(0.04)))
-            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .stroke(selected ? accent.opacity(0.6) : .white.opacity(0.07), lineWidth: 1))
-        }
-        .buttonStyle(.plain)
     }
 
     private func presetTile(_ preset: DisplayPreset) -> some View {
@@ -484,49 +431,6 @@ struct ContentView: View {
             .disabled(!model.phase.isBusy && !model.canStart)
             .opacity(!model.phase.isBusy && !model.canStart ? 0.45 : 1)
         }
-    }
-}
-
-private struct ArrangementGlyph: View {
-    let arrangement: ScreenArrangement
-    let active: Bool
-
-    var body: some View {
-        ZStack {
-            chip("主", pad: false)
-                .offset(mainOffset)
-            chip("iPad", pad: true)
-                .offset(padOffset)
-        }
-    }
-
-    private var mainOffset: CGSize {
-        switch arrangement {
-        case .right: return CGSize(width: -18, height: 0)
-        case .left: return CGSize(width: 18, height: 0)
-        case .above: return CGSize(width: 0, height: 8)
-        case .below: return CGSize(width: 0, height: -8)
-        }
-    }
-
-    private var padOffset: CGSize {
-        switch arrangement {
-        case .right: return CGSize(width: 16, height: 0)
-        case .left: return CGSize(width: -16, height: 0)
-        case .above: return CGSize(width: 0, height: -8)
-        case .below: return CGSize(width: 0, height: 8)
-        }
-    }
-
-    private func chip(_ title: String, pad: Bool) -> some View {
-        Text(title)
-            .font(.system(size: 8, weight: .bold))
-            .foregroundStyle(pad ? accent : .white.opacity(0.85))
-            .frame(width: pad ? 30 : 22, height: pad ? 18 : 14)
-            .background(RoundedRectangle(cornerRadius: 3, style: .continuous)
-                .fill((pad ? accent : Color.white).opacity(active && pad ? 0.22 : 0.08)))
-            .overlay(RoundedRectangle(cornerRadius: 3, style: .continuous)
-                .stroke((pad ? accent : Color.white).opacity(0.5), lineWidth: 1))
     }
 }
 

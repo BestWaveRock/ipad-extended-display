@@ -16,7 +16,7 @@ struct IPadDisplayApp: App {
                 }
         }
         .windowResizability(.contentSize)
-        .defaultSize(width: 560, height: 900)
+        .defaultSize(width: 560, height: 820)
         .commands {
             CommandGroup(replacing: .newItem) {}
         }
