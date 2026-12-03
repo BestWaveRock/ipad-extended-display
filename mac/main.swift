@@ -9,6 +9,7 @@ struct Arguments {
     var bitrateMbps = 12
     var port: UInt16 = 12346
     var host: String?
+    var arrangement: ScreenArrangement = .right
 }
 
 func parseArguments() -> Arguments {
@@ -33,6 +34,11 @@ func parseArguments() -> Arguments {
             index += 2
         case "--host":
             arguments.host = value
+            index += 2
+        case "--arrange":
+            if let value, let arrangement = ScreenArrangement(argument: value) {
+                arguments.arrangement = arrangement
+            }
             index += 2
         default:
             index += 1
@@ -85,10 +91,14 @@ var retainedDisplay: VirtualDisplay?
 Task {
     do {
         let tunnelFD = try connectTunnel(arguments)
-        let virtualDisplay = try VirtualDisplay(name: "iPad 扩展屏")
+        let virtualDisplay = try VirtualDisplay(name: "iPad 扩展屏",
+                                                preferred: preset,
+                                                refreshRate: arguments.refresh)
         retainedDisplay = virtualDisplay
-        try virtualDisplay.apply(preset, refreshRate: arguments.refresh)
-        log("虚拟屏 \(preset.title) · 像素 \(Int(virtualDisplay.pixelSize.width))×\(Int(virtualDisplay.pixelSize.height))")
+        if let note = virtualDisplay.initialProtectionNote { log(note) }
+        if let note = try virtualDisplay.apply(preset, refreshRate: arguments.refresh) { log(note) }
+        try virtualDisplay.place(arguments.arrangement)
+        log("虚拟屏 \(preset.title) · 像素 \(Int(virtualDisplay.pixelSize.width))×\(Int(virtualDisplay.pixelSize.height)) · \(arguments.arrangement.title)")
 
         var target: SCDisplay?
         for _ in 0..<15 {
@@ -114,6 +124,7 @@ Task {
         try await engine.start(tunnelFD: tunnelFD,
                                display: target, displayBounds: virtualDisplay.bounds,
                                captureSize: virtualDisplay.pixelSize,
+                               audio: false,
                                fps: Int(arguments.refresh), bitrate: arguments.bitrateMbps * 1_000_000)
         retainedEngine = engine
     } catch {

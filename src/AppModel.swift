@@ -46,6 +46,7 @@ final class AppModel: ObservableObject {
     @Published var selectedDeviceID: String?
     @Published var preset: DisplayPreset = DisplayPreset.all[0]
     @Published var refreshRate: Double = 60
+    @Published var arrangement: ScreenArrangement = .right
     @Published var bitrateMbps: Int = 12
     @Published var audioEnabled: Bool {
         didSet {
@@ -82,9 +83,20 @@ final class AppModel: ObservableObject {
 
     init() {
         let defaults = UserDefaults.standard
-        defaults.register(defaults: ["runInBackground": true, "audioEnabled": false])
+        defaults.register(defaults: [
+            "runInBackground": true,
+            "audioEnabled": false,
+            "screenArrangement": ScreenArrangement.right.rawValue,
+            "displayPreset": DisplayPreset.all[0].id,
+            "refreshRate": 60.0
+        ])
         audioEnabled = defaults.bool(forKey: "audioEnabled")
         runInBackground = defaults.bool(forKey: "runInBackground")
+        let presetID = defaults.string(forKey: "displayPreset") ?? DisplayPreset.all[0].id
+        preset = DisplayPreset.all.first { $0.id == presetID } ?? DisplayPreset.all[0]
+        let storedRefresh = defaults.double(forKey: "refreshRate")
+        refreshRate = abs(storedRefresh - 30) < 1 ? 30 : 60
+        arrangement = ScreenArrangement(rawValue: defaults.string(forKey: "screenArrangement") ?? "") ?? .right
 
         let path = Bundle.main.bundlePath
         if path.hasPrefix("/Volumes/") {
@@ -339,10 +351,12 @@ final class AppModel: ObservableObject {
 
     func applyPreset(_ preset: DisplayPreset) {
         self.preset = preset
+        UserDefaults.standard.set(preset.id, forKey: "displayPreset")
         guard let virtualDisplay else { return }
         do {
-            try virtualDisplay.apply(preset, refreshRate: refreshRate)
-            append("虚拟屏切换为 \(preset.title) · \(Int(refreshRate))Hz")
+            let note = try virtualDisplay.apply(preset, refreshRate: refreshRate)
+            append("iPad 虚拟屏切换为 \(preset.title) · \(Int(refreshRate))Hz，本机主屏幕未改")
+            if let note { append(note) }
             if phase == .streaming { restartStream() }
         } catch {
             append("切换失败：\(error.localizedDescription)")
@@ -351,14 +365,52 @@ final class AppModel: ObservableObject {
 
     func applyRefreshRate(_ rate: Double) {
         refreshRate = rate
+        UserDefaults.standard.set(rate, forKey: "refreshRate")
         guard let virtualDisplay else { return }
         do {
-            try virtualDisplay.apply(preset, refreshRate: rate)
-            append("刷新率切换为 \(Int(rate))Hz")
+            let note = try virtualDisplay.apply(preset, refreshRate: rate)
+            append("iPad 虚拟屏刷新率切换为 \(Int(rate))Hz，本机主屏幕未改")
+            if let note { append(note) }
             if phase == .streaming { restartStream() }
         } catch {
             append("切换失败：\(error.localizedDescription)")
         }
+    }
+
+    func applyArrangement(_ arrangement: ScreenArrangement) {
+        self.arrangement = arrangement
+        UserDefaults.standard.set(arrangement.rawValue, forKey: "screenArrangement")
+        let already = virtualDisplay != nil
+        do {
+            if already, let display = virtualDisplay {
+                try display.place(arrangement)
+                syncTouchBounds()
+                append("iPad 虚拟屏在\(arrangement.title)。只移动虚拟屏，本机主屏幕分辨率不变")
+            } else {
+                _ = try ensureVirtualDisplay()
+                syncTouchBounds()
+            }
+        } catch {
+            append("排列失败：\(error.localizedDescription)")
+        }
+    }
+
+    func openDisplaySettings() {
+        do {
+            _ = try ensureVirtualDisplay()
+        } catch {
+            append("创建虚拟屏失败：\(error.localizedDescription)")
+        }
+        let candidates = [
+            "x-apple.systempreferences:com.apple.Displays-Settings.extension",
+            "x-apple.systempreferences:com.apple.preference.displays"
+        ]
+        for raw in candidates {
+            guard let url = URL(string: raw), NSWorkspace.shared.open(url) else { continue }
+            append("已打开系统设置，可拖动主屏幕和 iPad 虚拟屏的位置")
+            return
+        }
+        append("没能打开系统设置，请手动进入「系统设置 → 显示器」")
     }
 
     private func restartStream() {
@@ -384,7 +436,9 @@ final class AppModel: ObservableObject {
         var created: VirtualDisplay?
         for attempt in 0..<3 {
             do {
-                created = try VirtualDisplay(name: "iPad 扩展屏")
+                created = try VirtualDisplay(name: "iPad 扩展屏",
+                                             preferred: preset,
+                                             refreshRate: refreshRate)
                 break
             } catch {
                 if attempt == 2 { throw error }
@@ -396,13 +450,29 @@ final class AppModel: ObservableObject {
         }
         virtualDisplay = created
         virtualDisplayReady = true
-        append("已创建虚拟屏幕 #\(created.displayID) · \(preset.title)")
+        append("已创建虚拟屏幕 #\(created.displayID)，只给 iPad 使用")
+        if let note = created.initialProtectionNote {
+            append(note)
+        }
         do {
-            try created.apply(preset, refreshRate: refreshRate)
+            if let note = try created.apply(preset, refreshRate: refreshRate) {
+                append(note)
+            }
         } catch {
             append("分辨率切换被系统拒绝，已保持当前模式：\(error.localizedDescription)")
         }
+        do {
+            try created.place(arrangement)
+            append("虚拟屏 \(preset.title) · \(arrangement.title)")
+        } catch {
+            append("排列失败：\(error.localizedDescription)")
+        }
         return created
+    }
+
+    private func syncTouchBounds() {
+        guard let virtualDisplay else { return }
+        engine?.updateDisplayBounds(virtualDisplay.bounds)
     }
 
     private func shareableDisplay(matching id: CGDirectDisplayID) async throws -> SCDisplay {

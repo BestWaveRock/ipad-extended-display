@@ -12,7 +12,7 @@ permissions:
 jobs:
   build:
     name: Build DMG and IPA
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v5
 
@@ -48,7 +48,7 @@ jobs:
           tag="${GITHUB_REF_NAME}"
           if ! gh release view "$tag" >/dev/null 2>&1; then
             gh release create "$tag" --title "iPad 扩展屏 $tag" \
-              --notes "自动构建产物。安装说明见仓库 README。"
+              --notes "在 macos-15 上自动构建的 Mac DMG 和 iPad IPA。安装说明见仓库 README。"
           fi
           gh release upload "$tag" dist/*.dmg ios/*.ipa --clobber
 

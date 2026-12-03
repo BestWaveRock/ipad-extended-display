@@ -81,7 +81,7 @@ final class StreamEngine: NSObject {
         self.fps = fps
         self.bitrate = bitrate
         self.targetDisplay = display
-        self.displayBounds = displayBounds
+        updateDisplayBounds(displayBounds)
         audioEnabled = audio
         tunnel = tunnelFD
         onLog?("隧道已建立 (fd \(tunnelFD))")
@@ -92,6 +92,12 @@ final class StreamEngine: NSObject {
         try await startCapture(display: display, size: captureSize)
         startReading()
         startStats()
+    }
+
+    func updateDisplayBounds(_ bounds: CGRect) {
+        stateLock.lock()
+        displayBounds = bounds
+        stateLock.unlock()
     }
 
     func stop() {
@@ -349,8 +355,11 @@ final class StreamEngine: NSObject {
     }
 
     private func injectTouch(phase: UInt8, x: Double, y: Double) {
-        let point = CGPoint(x: displayBounds.origin.x + x * displayBounds.width,
-                            y: displayBounds.origin.y + y * displayBounds.height)
+        stateLock.lock()
+        let bounds = displayBounds
+        stateLock.unlock()
+        let point = CGPoint(x: bounds.origin.x + x * bounds.width,
+                            y: bounds.origin.y + y * bounds.height)
         if phase == 0 {
             onLog?(String(format: "触控 (%.2f, %.2f) → 屏幕 (%.0f, %.0f)",
                           x, y, point.x, point.y))
