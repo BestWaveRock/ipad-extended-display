@@ -34,6 +34,7 @@ final class DisplayViewController: UIViewController {
     private let statusContainer = UIView()
     private let touchView = TouchView()
     private let controlBar = UIStackView()
+    private let keyboardButton = UIButton(type: .system)
     private let audioButton = UIButton(type: .system)
     private let linkButton = UIButton(type: .system)
     private let keyboardCatcher = KeyboardCatcher()
@@ -50,6 +51,7 @@ final class DisplayViewController: UIViewController {
     private var suppressGesture = false
     private var fadeWork: DispatchWorkItem?
     private let audioStateLock = NSLock()
+    private var keyboardEnabled = (UserDefaults.standard.object(forKey: "ipadKeyboardEnabled") as? Bool) ?? true
     private var audioMuted = UserDefaults.standard.bool(forKey: "ipadAudioMuted")
 
     private let audioEngine = AVAudioEngine()
@@ -122,6 +124,7 @@ final class DisplayViewController: UIViewController {
         }
         view.addSubview(touchView)
 
+        configureControl(keyboardButton, action: #selector(toggleKeyboard))
         configureControl(audioButton, action: #selector(toggleAudio))
         configureControl(linkButton, action: #selector(toggleLink))
 
@@ -129,6 +132,7 @@ final class DisplayViewController: UIViewController {
         controlBar.spacing = 10
         controlBar.alignment = .fill
         controlBar.translatesAutoresizingMaskIntoConstraints = false
+        controlBar.addArrangedSubview(keyboardButton)
         controlBar.addArrangedSubview(audioButton)
         controlBar.addArrangedSubview(linkButton)
         view.addSubview(controlBar)
@@ -144,6 +148,7 @@ final class DisplayViewController: UIViewController {
         volumeView.alpha = 0.01
         volumeView.isUserInteractionEnabled = false
         view.addSubview(volumeView)
+        updateKeyboardButton()
         updateAudioButton()
         updateLinkButton()
 
@@ -247,6 +252,16 @@ final class DisplayViewController: UIViewController {
         showControls()
     }
 
+    @objc private func toggleKeyboard() {
+        keyboardEnabled.toggle()
+        UserDefaults.standard.set(keyboardEnabled, forKey: "ipadKeyboardEnabled")
+        if !keyboardEnabled {
+            keyboardCatcher.resignFirstResponder()
+        }
+        updateKeyboardButton()
+        showControls()
+    }
+
     private func dropConnection() {
         connection?.cancel()
         connection = nil
@@ -267,6 +282,12 @@ final class DisplayViewController: UIViewController {
         button.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
         button.contentEdgeInsets = UIEdgeInsets(top: 8, left: 16, bottom: 8, right: 16)
         button.addTarget(self, action: action, for: .touchUpInside)
+    }
+
+    private func updateKeyboardButton() {
+        keyboardButton.setTitle(keyboardEnabled ? "键盘 开" : "键盘 关", for: .normal)
+        keyboardButton.setTitleColor(keyboardEnabled ? .white : UIColor.white.withAlphaComponent(0.55),
+                                     for: .normal)
     }
 
     private func updateAudioButton() {
@@ -648,7 +669,7 @@ final class DisplayViewController: UIViewController {
     private func setKeyboardVisible(_ visible: Bool) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            if visible {
+            if visible && self.keyboardEnabled {
                 self.keyboardCatcher.becomeFirstResponder()
             } else {
                 self.keyboardCatcher.resignFirstResponder()
